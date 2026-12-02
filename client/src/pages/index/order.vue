@@ -1,6 +1,6 @@
 <template>
   <q-page class="order-page column" :style-fn="pageStyle">
-    <!-- 标题栏：未结单 / 已结单 两个页签 -->
+    <!-- 标题栏：未结束 / 已结束 两个页签 -->
     <div class="row items-center justify-between q-px-md q-py-sm">
       <q-tabs
         v-model="statusTab"
@@ -9,8 +9,8 @@
         class="col"
         @update:model-value="onTabChange"
       >
-        <q-tab name="0" label="未结单" />
-        <q-tab v-if="!isGuest" name="1" label="已结单" />
+        <q-tab name="0" label="未结束" />
+        <q-tab v-if="!isGuest" name="1" label="已结束" />
       </q-tabs>
       <q-btn
         flat
@@ -69,8 +69,8 @@
           searchActive
             ? "没有符合条件的订单"
             : statusTab === "0"
-              ? "没有未结单的订单"
-              : "没有已结单的订单"
+              ? "没有未结束的订单"
+              : "没有已结束的订单"
         }}
       </div>
       <q-btn
@@ -98,17 +98,17 @@
           <div v-if="o.remark" class="order-remark">{{ o.remark }}</div>
         </div>
 
-        <!-- 操作按钮单独一行，避免挤压订单号；游客不显示结单/打印/改价/废单 -->
+        <!-- 操作按钮单独一行，避免挤压订单号；游客不显示结束/打印/修改/作废 -->
         <div class="row items-center q-gutter-xs q-mt-sm order-actions">
           <q-btn
             v-if="!isGuest && o.status === 0"
             color="orange"
             icon="payments"
-            label="结单"
+            label="结束"
             unelevated
             size="sm"
             :loading="finishingId === o.id"
-            @click="finishOrder(o)"
+            @click="openFinish(o)"
           />
           <q-btn
             color="primary"
@@ -142,7 +142,7 @@
             v-if="!isGuest && o.status === 0"
             color="teal"
             icon="price_change"
-            label="改价"
+            label="修改"
             unelevated
             size="sm"
             @click="openPrice(o)"
@@ -151,7 +151,7 @@
             v-if="!isGuest && o.status === 0"
             color="negative"
             icon="block"
-            label="废单"
+            label="作废"
             unelevated
             size="sm"
             :loading="voidingId === o.id"
@@ -194,17 +194,17 @@
                     class="text-grey-5"
                     style="text-decoration: line-through"
                   >
-                    ¥{{ fmtPrice(it.orig_price) }}
+                    {{ fmtPrice(it.orig_price) }}
                   </span>
                   <span class="text-weight-medium text-negative q-ml-xs">
-                    ¥{{ fmtPrice(it.price) }}
+                    {{ fmtPrice(it.price) }}
                   </span>
                 </template>
-                <template v-else>¥{{ fmtPrice(it.price) }}</template>
+                <template v-else>{{ fmtPrice(it.price) }}</template>
               </div>
-              <div class="text-caption text-weight-medium"
-                >¥{{ fmtPrice(it.price * it.qty) }}</div
-              >
+              <div class="text-caption text-weight-medium">{{
+                fmtPrice(it.price * it.qty)
+              }}</div>
             </div>
             <q-chip
               v-if="it.edited === 1"
@@ -215,7 +215,7 @@
               text-color="white"
               class="q-ma-none"
             >
-              改价
+              修改
             </q-chip>
           </div>
         </div>
@@ -223,8 +223,14 @@
         <div class="row items-center justify-end q-gutter-sm q-mt-sm">
           <span class="text-caption text-grey-7">共 {{ o.count }} 件</span>
           <span class="text-caption text-weight-bold text-negative"
-            >合计 ¥{{ fmtPrice(o.total) }}</span
+            >合计 {{ fmtPrice(o.total) }}</span
           >
+          <span
+            v-if="o.paid > 0 && o.paid !== o.total"
+            class="text-caption text-weight-bold text-deep-orange"
+          >
+            实付 {{ fmtPrice(o.paid) }}
+          </span>
           <q-chip
             v-if="o.status === 0"
             color="orange"
@@ -233,7 +239,7 @@
             size="sm"
             class="q-ma-none"
           >
-            待结单
+            待结束
           </q-chip>
         </div>
       </div>
@@ -343,11 +349,62 @@
       </q-card>
     </q-dialog>
 
-    <!-- 批量改价对话框（未结单：整单所有商品改单价，改回原价即重置） -->
+    <!-- 结束订单：可填实付金额；不填或与合计相同则按合计结束 -->
+    <q-dialog v-model="finishDlg">
+      <q-card style="width: 380px; max-width: 92vw">
+        <q-card-section class="row items-center justify-between">
+          <span class="text-body2 text-weight-medium">结束订单</span>
+          <q-icon name="payments" color="orange" />
+        </q-card-section>
+
+        <q-card-section class="q-pt-none">
+          <div class="text-caption text-grey-7"
+            >订单 {{ finishTarget?.order_no }}</div
+          >
+
+          <div class="row items-center justify-between q-mt-sm">
+            <span class="text-body2"
+              >商品合计（{{ finishTarget?.count ?? 0 }} 件）</span
+            >
+            <span class="text-body2 text-weight-bold text-negative">
+              {{ fmtPrice(finishTarget?.total ?? 0) }}
+            </span>
+          </div>
+
+          <q-input
+            v-model="finishPaid"
+            type="number"
+            inputmode="decimal"
+            dense
+            outlined
+            class="q-mt-md"
+            label="实付金额（元）"
+            prefix="￥"
+            :placeholder="fmtPrice(finishTarget?.total ?? 0)"
+          />
+          <div class="text-caption text-grey-6 q-mt-xs"
+            >留空或与合计相同，按商品合计结束</div
+          >
+        </q-card-section>
+
+        <q-card-actions align="right">
+          <q-btn flat label="取消" v-close-popup />
+          <q-btn
+            color="orange"
+            label="确定结束"
+            unelevated
+            :loading="!!finishingId"
+            @click="confirmFinish"
+          />
+        </q-card-actions>
+      </q-card>
+    </q-dialog>
+
+    <!-- 批量修改对话框（未结束：整单所有商品改单价，改回原价即重置） -->
     <q-dialog v-model="priceDlg">
       <q-card class="print-card price-card">
         <q-card-section class="row items-center justify-between">
-          <span class="text-body2 text-weight-medium">批量改价</span>
+          <span class="text-body2 text-weight-medium">批量修改</span>
           <div class="row items-center">
             <!-- 管理员：小眼睛开关进价显示 -->
             <q-btn
@@ -379,17 +436,20 @@
               <div class="col">
                 <div class="text-caption ellipsis">{{ r.name }}</div>
                 <div class="text-caption text-grey-6">
-                  原价 ¥{{ fmtPrice(r.orig) }}
+                  <!-- 原价 ={{ fmtPrice(r.orig) }} -->
                   <span
                     v-if="r.edited"
                     class="text-weight-medium text-negative q-ml-xs"
                   >
-                    现改价 ¥{{ fmtPrice(r.initial) }}
+                    现修改 ={{ fmtPrice(r.initial) }}
                   </span>
                 </div>
                 <!-- 管理员：开启小眼睛后显示进价 -->
-                <div v-if="isAdmin && showCost" class="text-caption text-grey-6">
-                  进 ¥{{ fmtPrice(goodsCost[r.goods_id] ?? 0) }}
+                <div
+                  v-if="isAdmin && showCost"
+                  class="text-caption text-grey-6"
+                >
+                  {{ fmtPrice(goodsCost[r.goods_id] ?? 0) }}
                 </div>
               </div>
               <q-input
@@ -457,7 +517,7 @@ import { isGuestMode } from "../../utils/guest";
 const $q = useQuasar();
 const router = useRouter();
 
-// 游客（未登录）：不显示/不使用结单、打印、改价、废单，也看不到已结单
+// 游客（未登录）：不显示/不使用结束、打印、修改、作废，也看不到已结束的订单
 const isGuest = isGuestMode();
 
 // 管理员（role=2）才能用服务端搜索（按单号 / 日期）
@@ -525,9 +585,9 @@ function toggleCost() {
 interface OrderItem {
   goods_id: string;
   name: string;
-  price: number; // 单价，分（未改价的待结单单为商品当前价；改价/结单后为锁定价）
-  edited: number; // 是否改过价（改价标记）
-  orig_price: number; // 原价，分（未结单=商品现价；已结单=结单时商品价）
+  price: number; // 单价，分（未修改的待结束为商品当前价；修改/结束后为锁定价）
+  edited: number; // 是否改过价（修改标记）
+  orig_price: number; // 原价，分（未结束=商品现价；已结束=结束时商品价）
   spec: string;
   qty: number;
   image: string;
@@ -535,16 +595,17 @@ interface OrderItem {
 interface Order {
   id: string;
   order_no: string;
-  total: number; // 合计，分（待结单时为 0）
+  total: number; // 合计，分（待结束时为 0）
+  paid: number; // 实付，分；0 表示与合计相同
   count: number;
-  status: number; // 0 待结单、1 已结单
-  remark: string; // 订单备注（结单后锁定）
+  status: number; // 0 待结束、1 已结束
+  remark: string; // 订单备注（结束后锁定）
   created_at: string;
   items: OrderItem[];
 }
 
 const PAGE_SIZE = 30;
-const statusTab = ref("0"); // "0" 未结单、"1" 已结单
+const statusTab = ref("0"); // "0" 未结束、"1" 已结束
 const orders = ref<Order[]>([]);
 const total = ref(0);
 const page = ref(1);
@@ -581,7 +642,7 @@ async function loadOrders(reset: boolean) {
     loadingMore.value = true;
   }
   try {
-    // 游客只看未结单（后端也会强制）
+    // 游客只看未结束的订单（后端也会强制）
     const status = isGuest ? "0" : statusTab.value;
     const params = new URLSearchParams({
       page: String(page.value),
@@ -616,27 +677,65 @@ async function loadOrders(reset: boolean) {
   }
 }
 
-const finishingId = ref<string | null>(null); // 结单中的订单
+const finishingId = ref<string | null>(null); // 结束中的订单
 
-// 结单：按当前价锁定本单价格，成功后刷新列表（锁价结果从后端重取）
-async function finishOrder(o: Order) {
-  if (finishingId.value) return;
+// 结束弹窗：默认留空实付，按商品合计结束
+const finishDlg = ref(false);
+const finishTarget = ref<Order | null>(null);
+const finishPaid = ref(""); // 元，空 = 不修改
+
+function openFinish(o: Order) {
+  finishTarget.value = o;
+  finishPaid.value = "";
+  finishDlg.value = true;
+}
+
+async function confirmFinish() {
+  const o = finishTarget.value;
+  if (!o) return;
+  let paid: number | undefined;
+  const raw = finishPaid.value.trim();
+  if (raw !== "") {
+    const yuan = Number(raw);
+    if (!Number.isFinite(yuan) || yuan < 0) {
+      $q.notify({ message: "请输入有效的实付金额", color: "orange" });
+      return;
+    }
+    const fen = Math.round(yuan * 100);
+    if (fen !== o.total) paid = fen;
+  }
+  const ok = await finishOrder(o, paid);
+  if (ok) finishDlg.value = false;
+}
+
+// 结束：按当前价锁定本单价格，成功后刷新列表（锁价结果从后端重取）
+// paid 不传 = 不修改实付；传入按实付金额记录
+async function finishOrder(o: Order, paid?: number): Promise<boolean> {
+  if (finishingId.value) return false;
   finishingId.value = o.id;
   try {
+    const body = paid === undefined ? { id: o.id } : { id: o.id, paid };
     const res = await fetch("/api/order/finish", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id: o.id })
+      body: JSON.stringify(body)
     });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.message || `结单失败（${res.status}）`);
+    if (!res.ok) throw new Error(data.message || `结束失败（${res.status}）`);
+    const paidFen =
+      typeof data.paid === "number" && data.paid > 0 ? data.paid : data.total;
     $q.notify({
-      message: `结单成功，合计 ¥${fmtPrice(data.total)}`,
+      message:
+        paidFen === data.total
+          ? `结束成功，合计 =${fmtPrice(data.total)}`
+          : `结束成功，合计 =${fmtPrice(data.total)}，实付 =${fmtPrice(paidFen)}`,
       color: "positive"
     });
     await loadOrders(true);
+    return true;
   } catch (e) {
     $q.notify({ message: describeErrorLocal(e), color: "negative" });
+    return false;
   } finally {
     finishingId.value = null;
   }
@@ -644,7 +743,7 @@ async function finishOrder(o: Order) {
 
 const remarkingId = ref<string | null>(null); // 保存备注中的订单
 
-// 备注：弹窗输入，留空即清空；仅未结单可改（结单后后端也会拒绝）
+// 备注：弹窗输入，留空即清空；仅未结束可改（结束后后端也会拒绝）
 function promptRemark(o: Order) {
   $q.dialog({
     title: "订单备注",
@@ -670,7 +769,8 @@ async function saveRemark(o: Order, remark: string) {
       body: JSON.stringify({ id: o.id, remark })
     });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.message || `备注保存失败（${res.status}）`);
+    if (!res.ok)
+      throw new Error(data.message || `备注保存失败（${res.status}）`);
     // 后端已去掉首尾空白，以返回值为准
     o.remark = typeof data.remark === "string" ? data.remark : remark;
     $q.notify({ message: "备注已保存", color: "positive" });
@@ -682,7 +782,7 @@ async function saveRemark(o: Order, remark: string) {
 }
 
 const deletingId = ref<string | null>(null); // 删除中的订单
-// 删除已结单订单：二次确认防手误
+// 删除已结束订单：二次确认防手误
 function confirmDelete(o: Order) {
   $q.dialog({
     title: "删除订单",
@@ -714,7 +814,7 @@ async function deleteOrder(o: Order) {
   }
 }
 
-// ================= 复制到购物车 / 废单 =================
+// ================= 复制到购物车 / 作废 =================
 
 // 商品 ID → 分类 ID 映射（现有商品接口反推，供复制后侧边栏角标统计）。
 // 分页拉全量（每页 100，上限 20 页），已下架/已删商品查不到则不计角标。
@@ -761,12 +861,12 @@ async function copyToCart(o: Order) {
   void router.push("/cart");
 }
 
-// ================= 批量改价 =================
+// ================= 批量修改 =================
 const priceDlg = ref(false);
 const priceOrder = ref<Order | null>(null);
 const savingPrice = ref(false);
 
-// 改价行：orig=原价（商品现价，分）、initial=打开时生效价（分）、val=输入框（元）
+// 修改行：orig=原价（商品现价，分）、initial=打开时生效价（分）、val=输入框（元）
 interface PriceRow {
   goods_id: string;
   name: string;
@@ -790,7 +890,7 @@ function openPrice(o: Order) {
   priceDlg.value = true;
 }
 
-// 单行重置：填回原价（保存时与商品现价一致会自动取消改价标记）
+// 单行重置：填回原价（保存时与商品现价一致会自动取消修改标记）
 function resetRow(r: PriceRow) {
   r.val = fmtPrice(r.orig);
 }
@@ -829,11 +929,11 @@ async function savePrice() {
         }).then(async res => {
           const data = await res.json().catch(() => ({}));
           if (!res.ok)
-            throw new Error(data.message || `改价失败（${res.status}）`);
+            throw new Error(data.message || `修改失败（${res.status}）`);
         })
       )
     );
-    $q.notify({ message: `已改价 ${changed.length} 项`, color: "positive" });
+    $q.notify({ message: `已修改 ${changed.length} 项`, color: "positive" });
     priceDlg.value = false;
     await loadOrders(true);
   } catch (e) {
@@ -843,11 +943,11 @@ async function savePrice() {
   }
 }
 
-const voidingId = ref<string | null>(null); // 废单中的订单
-// 废单：作废未结单订单（回补库存并删除），二次确认防手误
+const voidingId = ref<string | null>(null); // 作废中的订单
+// 作废：作废未结束订单（回补库存并删除），二次确认防手误
 function confirmVoid(o: Order) {
   $q.dialog({
-    title: "废单",
+    title: "作废",
     message: `确定作废订单 ${o.order_no} 吗？库存会退回，订单删除且不可恢复`,
     cancel: true,
     persistent: true
@@ -866,8 +966,8 @@ async function voidOrder(o: Order) {
       body: JSON.stringify({ id: o.id })
     });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.message || `废单失败（${res.status}）`);
-    $q.notify({ message: "已废单，库存已退回", color: "positive" });
+    if (!res.ok) throw new Error(data.message || `作废失败（${res.status}）`);
+    $q.notify({ message: "已作废，库存已退回", color: "positive" });
     await loadOrders(true);
   } catch (e) {
     $q.notify({ message: describeErrorLocal(e), color: "negative" });
@@ -903,6 +1003,7 @@ function toReceipt(o: Order): ReceiptOrder {
     createdAt: o.created_at,
     count: o.count,
     total: o.total,
+    paid: o.paid,
     items: o.items.map(it => ({
       name: it.name,
       spec: it.spec,
@@ -1058,7 +1159,7 @@ onMounted(async () => {
   flex-wrap: wrap;
 }
 
-/* 批量改价对话框 */
+/* 批量修改对话框 */
 .price-card {
   width: 420px;
 }

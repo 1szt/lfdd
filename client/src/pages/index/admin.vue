@@ -1,5 +1,5 @@
 <template>
-  <q-page class="q-pa-md">
+  <q-page class="q-pa-md admin-page">
     <!-- ================= 未登录：登录（注册已关闭，初始账号见服务端启动日志） ================= -->
     <div v-if="!token" class="flex flex-center" style="min-height: 60vh">
       <q-card style="width: 360px; max-width: 95vw">
@@ -70,6 +70,7 @@
         <q-tab name="print" label="设备管理" icon="print" />
         <q-tab v-if="isAdmin" name="users" label="用户管理" icon="people" />
         <q-tab v-if="isAdmin" name="ai" label="AI 设置" icon="smart_toy" />
+        <q-tab v-if="isAdmin" name="access" label="访问管理" icon="vpn_key" />
       </q-tabs>
       <q-separator />
 
@@ -151,7 +152,7 @@
                       g.name
                     }}</div>
                     <div class="goods-price text-negative text-weight-bold">
-                      ¥{{ (g.price / 100).toFixed(2) }}
+                      {{ (g.price / 100).toFixed(2) }}
                     </div>
                   </div>
                   <div class="goods-meta text-caption text-grey-7">
@@ -859,11 +860,269 @@
             </q-card>
           </div>
         </q-tab-panel>
+
+        <!-- ============ 访问管理 ============ -->
+        <q-tab-panel name="access" class="q-pa-none q-pt-sm">
+          <div class="column q-gutter-md" style="max-width: 720px">
+            <!-- 访问控制开关 -->
+            <q-card flat bordered>
+              <q-card-section class="text-subtitle1">访问控制</q-card-section>
+              <q-card-section class="column q-gutter-sm q-pt-none">
+                <q-toggle
+                  v-model="accessForm.allow_direct"
+                  label="允许直接访问"
+                  color="primary"
+                  dense
+                />
+                <div class="text-caption text-grey-7">
+                  开启时任何人都可直接访问；关闭后除 /admin
+                  页面与已登录用户外，必须使用带有效令牌的链接才能访问。
+                </div>
+                <q-input
+                  v-model="accessForm.site_url"
+                  label="网站地址"
+                  outlined
+                  dense
+                  clearable
+                  placeholder="例如 example.com（需带 http 或 https）"
+                  hint="App 内置前端资源时无法自动识别真实站点，请手动填写，以 http 或 https 开头；留空则使用当前浏览器地址"
+                />
+                <div>
+                  <q-btn
+                    color="primary"
+                    label="保存"
+                    unelevated
+                    :loading="accessSaving"
+                    @click="saveAccess"
+                  />
+                </div>
+              </q-card-section>
+            </q-card>
+
+            <!-- 令牌列表 -->
+            <q-card flat bordered>
+              <q-card-section class="row items-center">
+                <div class="text-subtitle1">访问令牌</div>
+                <q-space />
+                <q-btn
+                  v-if="expiredAccessCount > 0"
+                  flat
+                  dense
+                  color="negative"
+                  icon="cleaning_services"
+                  :label="`清理失效 (${expiredAccessCount})`"
+                  :loading="accessClearing"
+                  class="q-mr-xs"
+                  @click="clearExpiredTokens"
+                />
+                <q-btn
+                  color="primary"
+                  icon="add"
+                  label="添加令牌"
+                  unelevated
+                  dense
+                  @click="openAccessTokenDlg"
+                />
+              </q-card-section>
+              <q-card-section class="q-pt-none">
+                <q-list v-if="accessTokens.length > 0" separator>
+                  <q-item
+                    v-for="t in accessTokens"
+                    :key="t.id"
+                    class="access-token-item"
+                  >
+                    <q-item-section>
+                      <q-item-label
+                        class="ellipsis"
+                        :class="{ 'text-grey-5': isAccessExpired(t) }"
+                        style="font-family: monospace"
+                      >
+                        {{ t.token }}
+                      </q-item-label>
+                      <q-item-label caption>
+                        有效期：{{ accessExpireText(t) }}
+                        <q-badge
+                          v-if="isAccessExpired(t)"
+                          color="grey-5"
+                          class="q-ml-xs"
+                          label="已失效"
+                        />
+                      </q-item-label>
+                    </q-item-section>
+                    <q-item-section side>
+                      <div class="row q-gutter-xs">
+                        <q-btn
+                          flat
+                          dense
+                          icon="link"
+                          @click="copyText(accessUrl(t.token))"
+                        >
+                          <q-tooltip>复制访问链接</q-tooltip>
+                        </q-btn>
+                        <q-btn
+                          flat
+                          dense
+                          icon="qr_code"
+                          @click="showAccessQr(t.token)"
+                        >
+                          <q-tooltip>生成二维码</q-tooltip>
+                        </q-btn>
+                        <q-btn
+                          flat
+                          dense
+                          icon="print"
+                          @click="printAccessQr(t)"
+                        >
+                          <q-tooltip>用小票机打印二维码</q-tooltip>
+                        </q-btn>
+                        <q-btn
+                          flat
+                          dense
+                          color="negative"
+                          icon="delete"
+                          @click="removeAccessToken(t)"
+                        >
+                          <q-tooltip>删除</q-tooltip>
+                        </q-btn>
+                      </div>
+                    </q-item-section>
+                  </q-item>
+                </q-list>
+                <div v-else class="text-caption text-grey-6">
+                  暂无令牌。添加后把生成的链接发给需要访问的人。
+                </div>
+              </q-card-section>
+            </q-card>
+          </div>
+
+          <!-- 添加令牌 -->
+          <q-dialog v-model="accessTokenDlg">
+            <q-card class="token-dlg" style="width: 460px; max-width: 95vw">
+              <q-card-section class="text-h6 token-dlg-head"
+                >添加访问令牌</q-card-section
+              >
+              <q-card-section class="column q-gutter-sm q-pt-none">
+                <template v-if="!accessNewUrl">
+                  <q-select
+                    v-model="accessExpireHours"
+                    :options="accessExpireOptions"
+                    label="有效期"
+                    outlined
+                    dense
+                    emit-value
+                    map-options
+                  />
+                  <div class="text-caption text-grey-7">
+                    令牌过期后自动失效，也可随时在本页删除。
+                  </div>
+                </template>
+                <template v-else>
+                  <div class="text-caption text-grey-7">
+                    令牌已生成，复制下面的链接分享给对方（链接中的 access
+                    参数即访问凭证）：
+                  </div>
+                  <q-input
+                    :model-value="accessNewUrl"
+                    type="textarea"
+                    readonly
+                    outlined
+                    autogrow
+                    :input-style="{
+                      fontFamily: 'monospace',
+                      fontSize: '13px'
+                    }"
+                  />
+                  <div class="row token-dlg-actions">
+                    <q-btn
+                      color="primary"
+                      label="复制链接"
+                      unelevated
+                      @click="copyText(accessNewUrl)"
+                    />
+                    <q-btn flat label="关闭" @click="accessTokenDlg = false" />
+                  </div>
+                </template>
+              </q-card-section>
+              <q-card-actions v-if="!accessNewUrl" align="right">
+                <q-btn flat label="取消" v-close-popup />
+                <q-btn
+                  color="primary"
+                  label="生成令牌"
+                  unelevated
+                  :loading="accessTokenCreating"
+                  @click="createAccessToken"
+                />
+              </q-card-actions>
+            </q-card>
+          </q-dialog>
+
+          <!-- 令牌二维码 -->
+          <q-dialog v-model="accessQrDlg">
+            <q-card style="width: 360px; max-width: 95vw">
+              <q-card-section class="text-h6">扫码访问</q-card-section>
+              <q-card-section class="column items-center q-gutter-sm q-pt-none">
+                <q-img
+                  :src="accessQrImage"
+                  ratio="1"
+                  style="width: 280px; max-width: 100%"
+                  fit="contain"
+                />
+                <div
+                  class="text-caption text-grey-7"
+                  style="word-break: break-all"
+                >
+                  {{ accessQrUrl }}
+                </div>
+                <q-btn
+                  color="primary"
+                  label="保存图片"
+                  unelevated
+                  @click="saveAccessQrImage"
+                />
+              </q-card-section>
+              <q-card-actions align="right">
+                <q-btn flat label="关闭" v-close-popup />
+              </q-card-actions>
+            </q-card>
+          </q-dialog>
+
+          <!-- 选择小票机打印二维码 -->
+          <q-dialog v-model="accessPrintDlg">
+            <q-card style="width: 300px; max-width: 95vw">
+              <q-card-section class="text-h6">选择小票机</q-card-section>
+              <q-list separator>
+                <q-item
+                  v-for="p in printers.filter(
+                    x => x.transport === 'bt' && x.kind === 'receipt'
+                  )"
+                  :key="p.key"
+                  clickable
+                  :disable="accessPrinting"
+                  @click="printAccessQrTo(p)"
+                >
+                  <q-item-section avatar>
+                    <q-icon name="print" />
+                  </q-item-section>
+                  <q-item-section>
+                    <q-item-label>{{ p.name || p.id }}</q-item-label>
+                    <q-item-label caption>
+                      {{ p.conn === "spp" ? "经典蓝牙" : "低功耗蓝牙" }} ·
+                      {{ p.encoding.toUpperCase() }}
+                    </q-item-label>
+                  </q-item-section>
+                </q-item>
+              </q-list>
+              <q-card-actions align="right">
+                <q-btn flat label="取消" v-close-popup />
+              </q-card-actions>
+            </q-card>
+          </q-dialog>
+        </q-tab-panel>
       </q-tab-panels>
 
       <!-- ============ 添加 / 编辑打印机 ============ -->
       <q-dialog v-model="devDlg" persistent>
-        <q-card style="min-width: 320px; max-width: 95vw">
+        <q-card style="width: 320px; max-width: 95vw">
           <q-card-section class="text-subtitle1">
             {{ devForm.editing ? "编辑打印机" : "添加打印机" }}
           </q-card-section>
@@ -945,8 +1204,8 @@
       </q-dialog>
 
       <!-- ============ 新建 / 编辑商品 ============ -->
-      <q-dialog v-model="goodsDlg">
-        <q-card style="min-width: 360px; max-width: 95vw">
+      <q-dialog :model-value="goodsDlg" @update:model-value="onGoodsDlgUpdate">
+        <q-card style="width: 360px; max-width: 95vw">
           <q-card-section class="text-subtitle1">
             {{ goodsForm.id ? "编辑商品" : "新建商品" }}
           </q-card-section>
@@ -1007,23 +1266,19 @@
               dense
               hint="-1 = 不限库存，0 = 售罄"
             />
-            <!-- 媒体：上传（哈希存储）与第三方直链（只存链接）并排，左右与上方字段对齐 -->
-            <div class="row items-center">
-              <q-file
-                v-model="goodsMediaFiles"
-                outlined
+            <!-- 媒体：上传 / 拍照 / 添加链接 三个同色（主色描边）等宽按钮，同一行不折行 -->
+            <div class="media-actions">
+              <q-btn
                 dense
-                multiple
-                class="col"
-                label="上传图片/视频（压缩为 WebP ≤1MB，视频原样保存）"
-                accept="image/*,video/*"
+                outline
+                color="primary"
+                icon="upload"
+                label="上传"
+                no-caps
+                class="media-link-btn"
                 :loading="imgUploading"
-                @update:model-value="uploadGoodsMedia"
-              >
-                <template #prepend>
-                  <q-icon name="upload" />
-                </template>
-              </q-file>
+                @click="openUploadPicker"
+              />
               <q-btn
                 dense
                 outline
@@ -1031,7 +1286,7 @@
                 icon="photo_camera"
                 label="拍照"
                 no-caps
-                class="media-link-btn q-ml-sm"
+                class="media-link-btn"
                 :loading="imgUploading"
                 @click="captureMedia"
               />
@@ -1040,13 +1295,17 @@
                 outline
                 color="primary"
                 icon="link"
-                label="添加第三方链接"
+                label="添加链接"
                 no-caps
-                class="media-link-btn q-ml-sm"
+                class="media-link-btn"
                 @click="promptMediaUrl"
               />
             </div>
-            <div v-if="goodsForm.media.length" class="media-grid">
+            <div
+              v-if="goodsForm.media.length"
+              ref="mediaGridRef"
+              class="media-grid"
+            >
               <div
                 v-for="(m, i) in goodsForm.media"
                 :key="mediaKey(m)"
@@ -1079,6 +1338,12 @@
                 >
               </div>
             </div>
+            <div
+              v-if="goodsForm.media.length > 1"
+              class="text-caption text-grey-7"
+            >
+              按住图片拖动可调整顺序，第一张图片作为首页展示。
+            </div>
             <q-toggle
               v-model="goodsForm.statusOn"
               label="上架销售"
@@ -1087,7 +1352,7 @@
           </q-card-section>
 
           <q-card-actions align="right">
-            <q-btn flat label="取消" v-close-popup />
+            <q-btn flat label="取消" @click="requestCloseGoods" />
             <q-btn
               color="primary"
               label="保存"
@@ -1103,7 +1368,7 @@
 
       <!-- ============ 新建 / 编辑分类 ============ -->
       <q-dialog v-model="menuDlg">
-        <q-card style="min-width: 300px; max-width: 95vw">
+        <q-card style="width: 300px; max-width: 95vw">
           <q-card-section class="text-subtitle1">
             {{ menuForm.id ? "编辑分类" : "新建分类" }}
           </q-card-section>
@@ -1133,13 +1398,15 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from "vue";
+import { computed, nextTick, onMounted, reactive, ref, watch } from "vue";
+import Sortable from "sortablejs";
 import { useQuasar } from "quasar";
 import { apiPath } from "@/utils/api";
 import {
   bleInit,
   blePrintTo,
   bleScanStart,
+  buildQrPayload,
   encodeText,
   isNative,
   sppDiscover,
@@ -1162,12 +1429,15 @@ import {
 } from "@/utils/printerStore";
 
 import {
+  authToken,
   clearGuestIdentity,
+  getToken,
   markLoggedIn,
   markLoggedOut,
-  TOKEN_KEY
+  setAuthToken
 } from "@/utils/guest";
 import LinkScanDialog from "@/components/LinkScanDialog.vue";
+import { renderSVG } from "uqr";
 
 const $q = useQuasar();
 
@@ -1204,15 +1474,15 @@ function describeError(e: unknown) {
 }
 
 // ================= 认证 =================
-const token = ref(localStorage.getItem(TOKEN_KEY) ?? "");
+// 登录 token 统一放在 utils/guest 的响应式 ref 中，自动轮换后本页即时生效
+const token = authToken;
 const account = ref("");
 const password = ref("");
 const authBusy = ref(false);
 const authError = ref("");
 
 function setToken(t: string) {
-  token.value = t;
-  localStorage.setItem(TOKEN_KEY, t);
+  setAuthToken(t);
   // 登录后忽略并清掉游客身份（后端登录时已作废该身份）
   clearGuestIdentity();
   markLoggedIn();
@@ -1224,18 +1494,19 @@ async function api(
   path: string,
   opts: { method?: string; body?: unknown } = {}
 ): Promise<any> {
+  // 每次请求读取当前 token（可能已被自动轮换）
+  const bearer = getToken();
   const res = await fetch(path, {
     method: opts.method ?? "GET",
     headers: {
       "Content-Type": "application/json",
-      ...(token.value ? { Authorization: `Bearer ${token.value}` } : {})
+      ...(bearer ? { Authorization: `Bearer ${bearer}` } : {})
     },
     ...(opts.body !== undefined ? { body: JSON.stringify(opts.body) } : {})
   });
 
   if (res.status === 401) {
-    token.value = "";
-    localStorage.removeItem(TOKEN_KEY);
+    setAuthToken("");
     markLoggedOut();
     throw new Error("登录已过期，请重新登录");
   }
@@ -1273,8 +1544,7 @@ async function logout() {
   } catch {
     // token 已失效也照常退出
   }
-  token.value = "";
-  localStorage.removeItem(TOKEN_KEY);
+  setAuthToken("");
   markLoggedOut();
   menus.value = [];
   goodsList.value = [];
@@ -1388,6 +1658,7 @@ const goodsList = ref<AdminGoods[]>([]);
 const goodsLoading = ref(false);
 const goodsDlg = ref(false);
 const goodsSaving = ref(false);
+const goodsSnapshot = ref("");
 const goodsForm = reactive({
   id: "",
   menu_id: "",
@@ -1403,8 +1674,24 @@ const goodsForm = reactive({
 });
 
 // 媒体上传：选择文件即传给后端（内容哈希命名），成功后追加到 goodsForm.media
-const goodsMediaFiles = ref<File[] | null>(null);
 const imgUploading = ref(false);
+
+// 上传按钮：唤起文件选择（图片/视频多选），选完按流程压缩上传
+function openUploadPicker() {
+  if (imgUploading.value) return;
+  const input = document.createElement("input");
+  input.type = "file";
+  input.accept = "image/*,video/*";
+  input.multiple = true;
+  input.style.display = "none";
+  input.addEventListener("change", () => {
+    const files = input.files ? Array.from(input.files) : [];
+    input.remove();
+    if (files.length) uploadGoodsMedia(files);
+  });
+  document.body.appendChild(input);
+  input.click();
+}
 
 // image 字段只存哈希，展示时拼成 /api/upload/{hash}（兼容旧数据里的完整 URL/路径）
 function imgSrc(v: string): string {
@@ -1429,6 +1716,49 @@ function firstMediaImage(): string {
   const m = goodsForm.media.find(x => x.type === "image");
   return m ? mediaKey(m) : "";
 }
+
+// ================= 商品媒体拖拽排序 =================
+// 拖动后同步 goodsForm.media 顺序（第一张图片即首页图）；SortableJS 同时支持鼠标与触屏
+const mediaGridRef = ref<HTMLElement | null>(null);
+let mediaSortable: Sortable | null = null;
+
+const mediaSortableVisible = computed(
+  () => goodsDlg.value && goodsForm.media.length > 0
+);
+
+async function setupMediaSortable() {
+  await nextTick();
+  if (!mediaGridRef.value) {
+    await nextTick();
+  }
+  if (!mediaGridRef.value) return;
+
+  mediaSortable?.destroy();
+  mediaSortable = Sortable.create(mediaGridRef.value, {
+    animation: 150,
+    ghostClass: "media-ghost",
+    // 删除按钮不参与拖动
+    filter: ".media-remove",
+    preventOnFilter: false,
+    onEnd: e => {
+      const from = e.oldIndex;
+      const to = e.newIndex;
+      if (from == null || to == null || from === to) return;
+      const list = goodsForm.media;
+      const [moved] = list.splice(from, 1);
+      if (moved) list.splice(to, 0, moved);
+    }
+  });
+}
+
+watch(mediaSortableVisible, visible => {
+  if (!visible) {
+    mediaSortable?.destroy();
+    mediaSortable = null;
+    return;
+  }
+  void setupMediaSortable();
+});
 
 // 拍照：唤起系统相机，拍完直接按上传流程压缩入库（无相机的桌面端退化为选择文件）
 function captureMedia() {
@@ -1457,7 +1787,10 @@ function promptMediaUrl() {
 // 第三方链接：只存链接，不下载；按扩展名判断图片/视频，其余按网页嵌入
 function addMediaUrl(u: string) {
   if (!/^https?:\/\//i.test(u)) {
-    $q.notify({ message: "请输入 http/https 开头的完整链接", color: "negative" });
+    $q.notify({
+      message: "请输入 http/https 开头的完整链接",
+      color: "negative"
+    });
     return;
   }
   const path = u.split(/[?#]/)[0]!.toLowerCase();
@@ -1469,7 +1802,59 @@ function addMediaUrl(u: string) {
   goodsForm.media.push({ url: u, type });
 }
 
-// 批量上传：逐张/逐段传到后端，按返回哈希追加进媒体列表
+// 客户端图片压缩：等比缩到最长边 ≤1600，优先 WebP、不支持时回退 JPEG，
+// 压缩到几百 KB 再上传，避免手机流量下原图（几 MB~20MB）上传过慢。
+// 视频不压缩，原样上传（后端也原样保存）。
+const mediaMaxDim = 1600;
+const mediaTargetBytes = 600 * 1024;
+
+function canvasToBlob(
+  canvas: HTMLCanvasElement,
+  type: string,
+  quality: number
+): Promise<Blob | null> {
+  return new Promise(resolve => canvas.toBlob(resolve, type, quality));
+}
+
+function isVideoFile(f: File): boolean {
+  return f.type.startsWith("video/") || /\.(mp4|m4v|mov|webm)$/i.test(f.name);
+}
+
+// 压缩图片；解析/编码失败（如 HEIC 等浏览器不解码的格式）抛错，由调用方回退原文件
+async function compressImageFile(file: File): Promise<Blob> {
+  const bitmap = await createImageBitmap(file);
+  try {
+    const scale = Math.min(1, mediaMaxDim / Math.max(bitmap.width, bitmap.height));
+    const w = Math.max(1, Math.round(bitmap.width * scale));
+    const h = Math.max(1, Math.round(bitmap.height * scale));
+    const canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("无法创建画布");
+    ctx.drawImage(bitmap, 0, 0, w, h);
+
+    // WebP 优先（体积小且保留透明）；不支持时 toBlob 会回退成 PNG，改走 JPEG
+    const webp = await canvasToBlob(canvas, "image/webp", 0.82);
+    if (webp && webp.type === "image/webp") {
+      if (webp.size <= mediaTargetBytes) return webp;
+      for (const q of [0.7, 0.6, 0.5]) {
+        const b = await canvasToBlob(canvas, "image/webp", q);
+        if (b && b.size <= mediaTargetBytes) return b;
+      }
+      return webp;
+    }
+    for (const q of [0.82, 0.7, 0.6, 0.5]) {
+      const b = await canvasToBlob(canvas, "image/jpeg", q);
+      if (b && b.size <= mediaTargetBytes) return b;
+    }
+    return (await canvasToBlob(canvas, "image/jpeg", 0.5)) ?? file;
+  } finally {
+    bitmap.close();
+  }
+}
+
+// 批量上传：图片先客户端压缩，视频原样；逐张传到后端，按返回哈希追加进媒体列表
 async function uploadGoodsMedia(files: unknown) {
   const targets = (Array.isArray(files) ? files : files ? [files] : []).filter(
     (f): f is File => f instanceof File
@@ -1478,18 +1863,26 @@ async function uploadGoodsMedia(files: unknown) {
   imgUploading.value = true;
   try {
     for (const f of targets) {
+      // 图片先压缩到几百 KB；压缩失败（HEIC 等）退回原文件，交给后端报错
+      let blob: Blob = f;
+      if (!isVideoFile(f)) {
+        try {
+          blob = await compressImageFile(f);
+        } catch {
+          blob = f;
+        }
+      }
       const fd = new FormData();
-      fd.append("file", f);
+      fd.append("file", blob, f.name);
       const res = await fetch("/api/goods/upload", {
         method: "POST",
-        ...(token.value
-          ? { headers: { Authorization: `Bearer ${token.value}` } }
+        ...(getToken()
+          ? { headers: { Authorization: `Bearer ${getToken()}` } }
           : {}),
         body: fd
       });
       if (res.status === 401) {
-        token.value = "";
-        localStorage.removeItem(TOKEN_KEY);
+        setAuthToken("");
         markLoggedOut();
         throw new Error("登录已过期，请重新登录");
       }
@@ -1497,14 +1890,13 @@ async function uploadGoodsMedia(files: unknown) {
       if (!res.ok) throw new Error(data.message || `上传失败（${res.status}）`);
       goodsForm.media.push({
         hash: data.hash,
-        type: f.type.startsWith("video/") ? "video" : "image"
+        type: isVideoFile(f) ? "video" : "image"
       });
     }
   } catch (e) {
     $q.notify({ message: describeError(e), color: "negative" });
   } finally {
     imgUploading.value = false;
-    goodsMediaFiles.value = null; // 清掉以便再次选同一文件也能触发
   }
 }
 
@@ -1598,8 +1990,37 @@ function openGoods(g?: AdminGoods) {
     goodsForm.statusOn = true;
     goodsForm.sort = 0;
   }
-  goodsMediaFiles.value = null;
+  goodsSnapshot.value = JSON.stringify(goodsForm);
   goodsDlg.value = true;
+}
+
+// 关闭商品弹窗前检查是否有未保存修改；有则弹确认，无则直接关闭
+function isGoodsDirty(): boolean {
+  return JSON.stringify(goodsForm) !== goodsSnapshot.value;
+}
+
+function requestCloseGoods() {
+  if (!isGoodsDirty()) {
+    goodsDlg.value = false;
+    return;
+  }
+  $q.dialog({
+    title: "未保存的修改",
+    message: "有未保存的修改，确定要放弃吗？",
+    cancel: true,
+    ok: "放弃修改"
+  }).onOk(() => {
+    goodsDlg.value = false;
+  });
+}
+
+// q-dialog 想通过遮罩/ESC/返回键关闭时，先走未保存检查
+function onGoodsDlgUpdate(val: boolean) {
+  if (val) {
+    goodsDlg.value = true;
+    return;
+  }
+  requestCloseGoods();
 }
 
 async function saveGoods() {
@@ -1976,8 +2397,11 @@ async function loadMe() {
   } catch {
     isAdmin.value = false;
   }
-  // 非管理员看不到商品/分类/用户/AI 页签，若正停在这些页签则落到「设备管理」
-  if (!isAdmin.value && ["goods", "menus", "users", "ai"].includes(tab.value)) {
+  // 非管理员看不到商品/分类/用户/AI/访问管理页签，若正停在这些页签则落到「设备管理」
+  if (
+    !isAdmin.value &&
+    ["goods", "menus", "users", "ai", "access"].includes(tab.value)
+  ) {
     tab.value = "print";
   }
 }
@@ -2329,10 +2753,287 @@ const aiPromptPreview = computed(() => {
   return "【system 系统提示词】\n" + sys + "\n\n【user 用户消息】\n" + user;
 });
 
-// 切到用户管理 / AI 设置页签时懒加载数据
+// ================= 访问管理 =================
+interface AccessTokenItem {
+  id: string;
+  token: string;
+  expires_at: string | null;
+  created_at: string;
+}
+
+const accessForm = reactive({ allow_direct: true, site_url: "" });
+const accessTokens = ref<AccessTokenItem[]>([]);
+const accessSaving = ref(false);
+const accessTokenDlg = ref(false);
+const accessTokenCreating = ref(false);
+const accessExpireHours = ref(24);
+const accessNewUrl = ref("");
+const accessQrDlg = ref(false);
+const accessQrUrl = ref("");
+const accessQrImage = ref("");
+const accessPrintDlg = ref(false);
+const accessPrintToken = ref<AccessTokenItem | null>(null);
+const accessPrinting = ref(false);
+
+const accessExpireOptions = [
+  { label: "2 小时", value: 2 },
+  { label: "6 小时", value: 6 },
+  { label: "12 小时", value: 12 },
+  { label: "1 天", value: 24 },
+  { label: "7 天", value: 168 },
+  { label: "30 天", value: 720 },
+  { label: "90 天", value: 2160 },
+  { label: "1 年", value: 8760 },
+  { label: "永久有效", value: 0 }
+];
+
+async function loadAccess() {
+  try {
+    const d = await api("/api/access/settings");
+    accessForm.allow_direct = d.allow_direct !== false;
+    accessForm.site_url = d.site_url ?? "";
+    accessTokens.value = Array.isArray(d.tokens) ? d.tokens : [];
+  } catch (e) {
+    $q.notify({ message: describeError(e), color: "negative" });
+  }
+}
+
+async function saveAccess() {
+  accessSaving.value = true;
+  try {
+    await api("/api/access/save", {
+      method: "POST",
+      body: {
+        allow_direct: accessForm.allow_direct,
+        site_url: (accessForm.site_url || "").trim()
+      }
+    });
+    $q.notify({ message: "已保存，立即生效", color: "positive" });
+  } catch (e) {
+    $q.notify({ message: describeError(e), color: "negative" });
+  } finally {
+    accessSaving.value = false;
+  }
+}
+
+function openAccessTokenDlg() {
+  accessExpireHours.value = 24;
+  accessNewUrl.value = "";
+  accessTokenDlg.value = true;
+}
+
+// 带令牌的访问链接：优先用配置的网站地址（App 内无法识别站点），留空则用当前地址
+function accessUrl(token: string): string {
+  const site = (accessForm.site_url || "").trim().replace(/\/+$/, "");
+  const base = site ? `${site}/` : `${location.origin}${location.pathname}`;
+  return `${base}#/?access=${encodeURIComponent(token)}`;
+}
+
+// 生成访问链接二维码（纯前端渲染为 SVG，不依赖第三方服务与异步库）
+function showAccessQr(token: string) {
+  accessQrUrl.value = accessUrl(token);
+  const svg = renderSVG(accessQrUrl.value, {
+    ecc: "M",
+    border: 2,
+    pixelSize: 8
+  });
+  accessQrImage.value = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+  accessQrDlg.value = true;
+}
+
+// 保存二维码为 PNG 图片（转成位图后触发浏览器下载）
+async function saveAccessQrImage() {
+  try {
+    const dataUrl = await accessQrPngDataUrl();
+    if (isNative()) {
+      await saveImageInApp(dataUrl);
+      return;
+    }
+    const a = document.createElement("a");
+    a.href = dataUrl;
+    a.download = "访问二维码.png";
+    a.click();
+    $q.notify({ message: "已保存图片", color: "positive" });
+  } catch (e) {
+    $q.notify({ message: describeError(e), color: "negative" });
+  }
+}
+
+// 把二维码渲染成 640×640 的 PNG dataURL
+async function accessQrPngDataUrl(): Promise<string> {
+  const img = new Image();
+  img.src = accessQrImage.value;
+  await img.decode();
+
+  const size = 640;
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("当前浏览器不支持画布");
+
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, size, size);
+  ctx.drawImage(img, 0, 0, size, size);
+  return canvas.toDataURL("image/png");
+}
+
+// App 内保存：WebView 不支持 a[download]，先写入缓存再调系统面板保存/发送
+async function saveImageInApp(dataUrl: string) {
+  const cap = (
+    window as unknown as {
+      Capacitor?: { Plugins?: Record<string, any> };
+    }
+  ).Capacitor;
+  const Filesystem = cap?.Plugins?.Filesystem;
+  const Share = cap?.Plugins?.Share;
+  if (!Filesystem || !Share) {
+    throw new Error("当前 App 版本不支持保存图片，请更新 App");
+  }
+
+  const base64 = dataUrl.slice(dataUrl.indexOf(",") + 1);
+  const file = await Filesystem.writeFile({
+    path: `访问二维码-${Date.now()}.png`,
+    data: base64,
+    directory: "CACHE"
+  });
+  await Share.share({
+    title: "访问二维码",
+    url: file.uri,
+    dialogTitle: "保存二维码"
+  });
+  $q.notify({ message: "请在系统面板中选择保存位置", color: "positive" });
+}
+
+// 用小票机打印二维码：选择设备（已保存的小票机，仅蓝牙）
+function printAccessQr(t: AccessTokenItem) {
+  const list = printers.value.filter(
+    p => p.transport === "bt" && p.kind === "receipt"
+  );
+  if (list.length === 0) {
+    $q.notify({ message: "请先在「打印机」中添加小票机", color: "warning" });
+    return;
+  }
+  accessPrintToken.value = t;
+  if (list.length === 1) {
+    void printAccessQrTo(list[0]!);
+    return;
+  }
+  accessPrintDlg.value = true;
+}
+
+// 发送二维码到指定小票机
+async function printAccessQrTo(p: SavedPrinter) {
+  accessPrinting.value = true;
+  try {
+    const t = accessPrintToken.value;
+    if (!t) return;
+    // 二维码下方标注有效期；永久令牌标「长期有效」
+    const caption = t.expires_at
+      ? `有效期至 ${accessExpireText(t)}`
+      : "长期有效";
+    const payload = buildQrPayload(accessUrl(t.token), caption, p.encoding);
+    const name =
+      p.conn === "spp"
+        ? await sppPrint({ address: p.id, name: p.name }, payload)
+        : isNative()
+          ? await blePrintTo(p.id, payload, p.name)
+          : await webBluetoothPrintTo(p.id, payload);
+    accessPrintDlg.value = false;
+    $q.notify({ message: `二维码已发送到「${name}」`, color: "positive" });
+  } catch (e) {
+    $q.notify({ message: describeError(e), color: "negative" });
+  } finally {
+    accessPrinting.value = false;
+  }
+}
+
+async function createAccessToken() {
+  accessTokenCreating.value = true;
+  try {
+    const d = await api("/api/access/token/create", {
+      method: "POST",
+      body: { expire_hours: accessExpireHours.value }
+    });
+    accessNewUrl.value = accessUrl(d.token);
+    await loadAccess();
+  } catch (e) {
+    $q.notify({ message: describeError(e), color: "negative" });
+  } finally {
+    accessTokenCreating.value = false;
+  }
+}
+
+function accessExpireText(t: AccessTokenItem) {
+  if (!t.expires_at) return "永久有效";
+  const d = new Date(t.expires_at);
+  if (Number.isNaN(d.getTime())) return "永久有效";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+// 令牌是否已过期（无有效期视为永久有效）
+function isAccessExpired(t: AccessTokenItem) {
+  if (!t.expires_at) return false;
+  const d = new Date(t.expires_at);
+  return !Number.isNaN(d.getTime()) && d.getTime() <= Date.now();
+}
+
+const expiredAccessCount = computed(
+  () => accessTokens.value.filter(isAccessExpired).length
+);
+const accessClearing = ref(false);
+
+// 一键清理所有已过期令牌
+async function clearExpiredTokens() {
+  accessClearing.value = true;
+  try {
+    const d = await api("/api/access/token/clear-expired", { method: "POST" });
+    $q.notify({
+      message: `已清理 ${d.deleted ?? 0} 个失效令牌`,
+      color: "positive"
+    });
+    await loadAccess();
+  } catch (e) {
+    $q.notify({ message: describeError(e), color: "negative" });
+  } finally {
+    accessClearing.value = false;
+  }
+}
+
+function removeAccessToken(t: AccessTokenItem) {
+  $q.dialog({
+    title: "删除令牌",
+    message: "删除后该链接将立即无法访问，确定继续？",
+    cancel: true
+  }).onOk(async () => {
+    try {
+      await api("/api/access/token/delete", {
+        method: "POST",
+        body: { id: t.id }
+      });
+      $q.notify({ message: "已删除", color: "positive" });
+      await loadAccess();
+    } catch (e) {
+      $q.notify({ message: describeError(e), color: "negative" });
+    }
+  });
+}
+
+async function copyText(text: string) {
+  try {
+    await navigator.clipboard.writeText(text);
+    $q.notify({ message: "已复制", color: "positive" });
+  } catch {
+    $q.notify({ message: "复制失败，请手动选择复制", color: "negative" });
+  }
+}
+
+// 切到用户管理 / AI 设置 / 访问管理页签时懒加载数据
 watch(tab, v => {
   if (v === "users") void loadUsers(1);
   else if (v === "ai") void loadAi();
+  else if (v === "access") void loadAccess();
 });
 
 // ================= 初始化 =================
@@ -2353,6 +3054,7 @@ onMounted(async () => {
 
 <style scoped lang="scss">
 .admin-wrap {
+  width: 100%;
   max-width: 960px;
   margin: 0 auto;
 }
@@ -2386,6 +3088,13 @@ onMounted(async () => {
   gap: 8px;
 }
 
+/* 拖动中的占位：半透明提示落点 */
+.media-ghost {
+  opacity: 0.4;
+  outline: 2px dashed var(--q-primary);
+  outline-offset: -2px;
+}
+
 /* 网页嵌套项：缩略图占位 */
 .media-web {
   width: 100%;
@@ -2397,10 +3106,27 @@ onMounted(async () => {
   color: #5f6b7a;
 }
 
-/* 添加第三方链接按钮：与左侧 dense 上传框同高（40px）、同圆角 */
+/* 媒体操作区：上传 / 拍照 / 添加链接 三个同色（主色描边）等宽按钮，同一行不折行 */
+.media-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: nowrap;
+}
+
+/* 三个媒体按钮：等宽、同高（40px）、同圆角 */
 .media-link-btn {
+  flex: 1 1 0;
+  min-width: 0;
   height: 40px;
   border-radius: 4px;
+}
+
+/* 窄屏：缩小间距，三个按钮保持一行 */
+@media (max-width: 479px) {
+  .media-actions {
+    gap: 6px;
+  }
 }
 
 .media-item {
@@ -2498,7 +3224,61 @@ onMounted(async () => {
   margin-top: 6px;
 }
 
+.token-dlg-actions {
+  gap: 8px;
+}
+
+/* 长链接输入框：允许在 flex 容器内收缩，避免撑破弹窗 */
+.token-dlg :deep(.q-field),
+.token-dlg :deep(.q-field__control-container) {
+  min-width: 0;
+}
+
+.token-dlg :deep(textarea) {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
 @media (max-width: 599px) {
+  /* 小屏：压缩页面留白；令牌文本换行显示，操作按钮保持在右侧 */
+  .admin-page {
+    padding: 12px !important;
+  }
+
+  .access-token-item :deep(.q-item__label.ellipsis) {
+    white-space: normal;
+    word-break: break-all;
+    font-size: 12px;
+  }
+
+  .access-token-item :deep(.q-item__section--side) {
+    padding-left: 4px;
+  }
+
+  /* 添加令牌弹窗：小屏压缩留白，链接字号缩小，按钮整行便于点按 */
+  .token-dlg .q-card__section {
+    padding: 12px 14px;
+  }
+
+  .token-dlg-head {
+    padding-bottom: 4px;
+  }
+
+  .token-dlg :deep(textarea) {
+    font-size: 12px !important;
+  }
+
+  .token-dlg-actions {
+    flex-direction: column;
+  }
+
+  .token-dlg-actions .q-btn {
+    width: 100%;
+  }
+
   .goods-thumb {
     width: 34px;
     height: 34px;

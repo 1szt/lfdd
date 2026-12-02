@@ -1,9 +1,11 @@
 package service
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"net/url"
 	"server/core/db"
 	"server/model"
@@ -131,16 +133,21 @@ func GetGoodsPage(i GetGoodsPageInput) (o GetGoodsPageOutput, err error) {
 
 // ------------------------ GetGoodsAll 全部上架商品 ------------------------
 type GetGoodsAllInput struct {
-	WithCost bool `json:"-"` // true = 返回进价（仅管理员）
+	MenuID   int64 `json:"-"` // 0 = 全部上架商品；>0 = 仅该菜单下
+	WithCost bool  `json:"-"` // true = 返回进价（仅管理员）
 }
 type GetGoodsAllOutput struct {
 	List []GoodsView `json:"list"`
 }
 
-// GetGoodsAll 全部上架商品：供前端一次性拉取后本地模糊搜索（数据量小，避免逐页拉取）
+// GetGoodsAll 全部上架商品：供前端一次性拉取（点单页按分类整组加载、搜索本地过滤，数据量小，避免逐页拉取）
 func GetGoodsAll(i GetGoodsAllInput) (o GetGoodsAllOutput, err error) {
 	var goods []model.Goods
-	if err = db.DB.Where("status = ?", 1).Order("sort ASC, id DESC").Find(&goods).Error; err != nil {
+	q := db.DB.Where("status = ?", 1)
+	if i.MenuID > 0 {
+		q = q.Where("menu_id = ?", i.MenuID)
+	}
+	if err = q.Order("sort ASC, id DESC").Find(&goods).Error; err != nil {
 		return o, err
 	}
 	o.List = make([]GoodsView, 0, len(goods))
@@ -148,6 +155,35 @@ func GetGoodsAll(i GetGoodsAllInput) (o GetGoodsAllOutput, err error) {
 		o.List = append(o.List, toGoodsView(g, i.WithCost))
 	}
 	return o, nil
+}
+
+type GetGoodsListVersionInput struct {
+	MenuID int64 // 0 = 全部上架商品
+}
+
+// GetGoodsListVersion 商品列表版本（数量 + 最近更新时间），用于 ETag 协商缓存：
+// 商品增删改、下单扣库存都会刷新 updated_at，版本随之变化。
+// SQLite 的 MAX(updated_at) 聚合结果没有类型信息，驱动按字符串返回，故按字符串接收再哈希
+func GetGoodsListVersion(i GetGoodsListVersionInput) (string, error) {
+	var row struct {
+		Cnt int64
+		Ts  sql.NullString
+	}
+	q := db.DB.Model(&model.Goods{}).Where("status = ?", 1)
+	if i.MenuID > 0 {
+		q = q.Where("menu_id = ?", i.MenuID)
+	}
+	if err := q.Select("COUNT(*) AS cnt, MAX(updated_at) AS ts").Scan(&row).Error; err != nil {
+		return "", err
+	}
+
+	ts := ""
+	if row.Ts.Valid {
+		ts = row.Ts.String
+	}
+	sum := fnv.New32a()
+	_, _ = sum.Write([]byte(ts))
+	return fmt.Sprintf(`W/"%d-%x"`, row.Cnt, sum.Sum32()), nil
 }
 
 // toGoodsView 模型转视图，集中一处避免各接口字段遗漏；withCost=false 时不返回进价

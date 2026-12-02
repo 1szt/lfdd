@@ -1,6 +1,8 @@
 package handler
 
 import (
+	"net/http"
+
 	"server/service"
 
 	"github.com/gin-gonic/gin"
@@ -66,9 +68,33 @@ func (h *ApiGoodsHandler) Page(c *gin.Context) {
 	c.JSON(200, out)
 }
 
-// All 全部上架商品（前端一次性拉取后本地模糊搜索）
+// All 全部上架商品（点单页按分类整组返回，前端无需分页；搜索也复用它一次性拉取）
+// query: menu_id（可选，0/不传 = 全部）
 func (h *ApiGoodsHandler) All(c *gin.Context) {
-	out, err := service.GetGoodsAll(service.GetGoodsAllInput{WithCost: isAdminRequest(c)})
+	var req struct {
+		MenuID int64 `form:"menu_id"`
+	}
+	if err := c.ShouldBindQuery(&req); err != nil {
+		c.JSON(400, gin.H{
+			"message": "请求参数错误",
+		})
+		return
+	}
+
+	// 协商缓存：商品数量 + 最近更新时间未变则回 304，浏览器直接复用本地副本
+	if etag, e := service.GetGoodsListVersion(service.GetGoodsListVersionInput{MenuID: req.MenuID}); e == nil {
+		c.Header("ETag", etag)
+		c.Header("Cache-Control", "no-cache")
+		if c.GetHeader("If-None-Match") == etag {
+			c.Status(http.StatusNotModified)
+			return
+		}
+	}
+
+	out, err := service.GetGoodsAll(service.GetGoodsAllInput{
+		MenuID:   req.MenuID,
+		WithCost: isAdminRequest(c),
+	})
 	if err != nil {
 		c.JSON(500, gin.H{
 			"message": "服务器内部错误",
@@ -216,6 +242,7 @@ func (h *ApiGoodsHandler) Match(c *gin.Context) {
 }
 
 // Image 图片直出：GET /api/upload/{hash}，校验哈希文件名后按内容类型返回文件
+// 文件按内容哈希命名、内容永不改变，故可长期强缓存（图片/视频均适用）
 func (h *ApiGoodsHandler) Image(c *gin.Context) {
 	out, err := service.GetUploadImage(service.GetUploadImageInput{Name: c.Param("name")})
 	if err != nil {
@@ -225,5 +252,6 @@ func (h *ApiGoodsHandler) Image(c *gin.Context) {
 		return
 	}
 
+	c.Header("Cache-Control", "public, max-age=31536000, immutable")
 	c.File(out.Path)
 }
